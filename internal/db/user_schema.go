@@ -147,15 +147,22 @@ func GetMailboxInfoPerUser(db *sql.DB, mailboxID int64) (uidValidity, uidNext in
 }
 
 func IncrementUIDNextPerUser(db *sql.DB, mailboxID int64) (int64, error) {
-	var currentUID int64
-	err := db.QueryRow("SELECT uid_next FROM mailboxes WHERE id = ?", mailboxID).Scan(&currentUID)
-	if err != nil {
-		return 0, err
-	}
+	return ReserveUIDsPerUser(db, mailboxID, 1)
+}
 
-	newUID := currentUID
-	_, err = db.Exec("UPDATE mailboxes SET uid_next = uid_next + 1 WHERE id = ?", mailboxID)
-	return newUID, err
+// ReserveUIDsPerUser takes n UIDs from the mailbox in one statement, so two
+// sessions never get the same UID, and returns the first. uid_next is first
+// raised above any UID already in use, which older COPY code left behind.
+func ReserveUIDsPerUser(q interface {
+	QueryRow(string, ...any) *sql.Row
+}, mailboxID int64, n int) (int64, error) {
+	var next int64
+	err := q.QueryRow(`
+		UPDATE mailboxes SET uid_next = MAX(uid_next,
+			(SELECT COALESCE(MAX(uid), 0) + 1 FROM message_mailbox WHERE mailbox_id = mailboxes.id)) + ?
+		WHERE id = ? RETURNING uid_next
+	`, n, mailboxID).Scan(&next)
+	return next - int64(n), err
 }
 
 func MailboxExistsPerUser(db *sql.DB, mailboxName string) (bool, error) {
