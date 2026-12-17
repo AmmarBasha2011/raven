@@ -387,19 +387,6 @@ func handleUIDCopy(deps ServerDeps, conn net.Conn, tag string, parts []string, s
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// Get next UID for destination mailbox
-	var nextUID int64
-	err = tx.QueryRow(`
-		SELECT COALESCE(MAX(uid), 0) + 1
-		FROM message_mailbox
-		WHERE mailbox_id = ?
-	`, destMailboxID).Scan(&nextUID)
-
-	if err != nil {
-		deps.SendResponse(conn, fmt.Sprintf("%s NO UID COPY failed: %v", tag, err))
-		return
-	}
-
 	// Copy each message by UID
 	for _, uid := range uids {
 		var messageID int64
@@ -419,6 +406,13 @@ func handleUIDCopy(deps ServerDeps, conn net.Conn, tag string, parts []string, s
 		// Prepare flags for copy - preserve existing flags and add \Recent
 		copyFlags := utils.WithRecentFlag(flags)
 
+		// As in COPY, the UID comes from the mailbox's uid_next rather than from MAX(uid) + 1.
+		nextUID, err := db.AllocateUIDsInTx(tx, destMailboxID, 1)
+		if err != nil {
+			deps.SendResponse(conn, fmt.Sprintf("%s NO UID COPY failed: %v", tag, err))
+			return
+		}
+
 		// Insert message into destination mailbox
 		_, err = tx.Exec(`
 			INSERT INTO message_mailbox (message_id, mailbox_id, uid, flags, internal_date)
@@ -429,8 +423,6 @@ func handleUIDCopy(deps ServerDeps, conn net.Conn, tag string, parts []string, s
 			deps.SendResponse(conn, fmt.Sprintf("%s NO UID COPY failed: %v", tag, err))
 			return
 		}
-
-		nextUID++
 	}
 
 	// Commit transaction

@@ -1070,19 +1070,6 @@ func HandleCopy(deps ServerDeps, conn net.Conn, tag string, parts []string, stat
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// Get the next UID for destination mailbox
-	var nextUID int64
-	err = tx.QueryRow(`
-		SELECT COALESCE(MAX(uid), 0) + 1
-		FROM message_mailbox
-		WHERE mailbox_id = ?
-	`, destMailboxID).Scan(&nextUID)
-
-	if err != nil {
-		deps.SendResponse(conn, fmt.Sprintf("%s NO COPY failed: %v", tag, err))
-		return
-	}
-
 	// Copy each message in the sequence
 	for _, seqNum := range sequences {
 		// Get message details from source mailbox
@@ -1105,6 +1092,14 @@ func HandleCopy(deps ServerDeps, conn net.Conn, tag string, parts []string, stat
 		// Prepare flags for copy - preserve existing flags and add \Recent
 		copyFlags := utils.WithRecentFlag(flags)
 
+		// The UID comes from the mailbox's uid_next, so an APPEND or a delivery that takes its
+		// UID from the same counter cannot be handed the UID this copy used.
+		nextUID, err := db.AllocateUIDsInTx(tx, destMailboxID, 1)
+		if err != nil {
+			deps.SendResponse(conn, fmt.Sprintf("%s NO COPY failed: %v", tag, err))
+			return
+		}
+
 		// Insert message into destination mailbox
 		_, err = tx.Exec(`
 			INSERT INTO message_mailbox (message_id, mailbox_id, uid, flags, internal_date)
@@ -1115,8 +1110,6 @@ func HandleCopy(deps ServerDeps, conn net.Conn, tag string, parts []string, stat
 			deps.SendResponse(conn, fmt.Sprintf("%s NO COPY failed: %v", tag, err))
 			return
 		}
-
-		nextUID++
 	}
 
 	// Commit transaction
@@ -1155,14 +1148,9 @@ func MoveMessageToMailbox(userDB *sql.DB, messageID int64, sourceMailboxID int64
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// Get the next UID for destination mailbox
-	var nextUID int64
-	err = tx.QueryRow(`
-		SELECT COALESCE(MAX(uid), 0) + 1
-		FROM message_mailbox
-		WHERE mailbox_id = ?
-	`, destMailboxID).Scan(&nextUID)
-
+	// The move takes its UID from the destination's uid_next, as an APPEND does, so the two
+	// cannot be handed the same UID.
+	nextUID, err := db.AllocateUIDsInTx(tx, destMailboxID, 1)
 	if err != nil {
 		return fmt.Errorf("failed to get next UID: %w", err)
 	}

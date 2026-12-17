@@ -158,6 +158,28 @@ func IncrementUIDNextPerUser(db *sql.DB, mailboxID int64) (int64, error) {
 	return newUID, err
 }
 
+// AllocateUIDsInTx reserves n consecutive UIDs for a mailbox from its uid_next, raising uid_next
+// past any UID already in use first so that a mailbox written by an older build cannot hand the
+// same UID out twice. It returns the first UID of the block.
+func AllocateUIDsInTx(tx *sql.Tx, mailboxID int64, n int) (int64, error) {
+	_, err := tx.Exec(`
+		UPDATE mailboxes
+		SET uid_next = (SELECT COALESCE(MAX(uid), 0) + 1 FROM message_mailbox WHERE mailbox_id = ?)
+		WHERE id = ? AND uid_next <= (SELECT COALESCE(MAX(uid), 0) FROM message_mailbox WHERE mailbox_id = ?)
+	`, mailboxID, mailboxID, mailboxID)
+	if err != nil {
+		return 0, err
+	}
+	var first int64
+	if err := tx.QueryRow("SELECT uid_next FROM mailboxes WHERE id = ?", mailboxID).Scan(&first); err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec("UPDATE mailboxes SET uid_next = uid_next + ? WHERE id = ?", n, mailboxID); err != nil {
+		return 0, err
+	}
+	return first, nil
+}
+
 func MailboxExistsPerUser(db *sql.DB, mailboxName string) (bool, error) {
 	mailboxName = normalizeMailboxName(mailboxName)
 
